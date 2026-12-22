@@ -1,0 +1,235 @@
+# -*- coding: utf-8 -*-
+"""
+باقة ورد متحركة ومضيئة
+التثبيت:  pip install opencv-python numpy pillow arabic-reshaper python-bidi
+التشغيل:  python bayan_bouquet.py      (اضغط Esc للخروج)
+"""
+import math
+import os
+import random
+import time
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont, features
+
+NAME = "بيان"
+DATE = "21-12-2026"
+
+W, H = 720, 960
+random.seed(7)
+
+# الألوان بصيغة BGR
+CREAM = (190, 230, 245)
+PINK = (175, 150, 245)
+ROSE = (130, 110, 200)
+GOLD = (130, 200, 235)
+WHITE = (255, 255, 255)
+
+
+def blank():
+    return np.zeros((H, W, 3), np.uint8)
+
+
+def ease(t):
+    t = min(max(t, 0.0), 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def bezier(p0, p1, p2, p3, n=60):
+    t = np.linspace(0, 1, n)[:, None]
+    p0, p1, p2, p3 = map(np.array, (p0, p1, p2, p3))
+    pts = ((1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1
+           + 3 * (1 - t) * t ** 2 * p2 + t ** 3 * p3)
+    return pts.astype(np.int32)
+
+
+def line(img, pts, color, thick=1, closed=False):
+    cv2.polylines(img, [pts], closed, color, thick, cv2.LINE_AA)
+
+
+# ---------- ورق التغليف ----------
+def make_wrap():
+    img = blank()
+    knot = (360, 735)
+    for i in range(70):
+        u = i / 69
+        x = 160 + 400 * u
+        y = 470 + 55 * math.sin(math.pi * u) + random.randint(-8, 8)
+        color = (80, 75, 150) if i % 3 else (110, 130, 190)
+        line(img, bezier(knot, (360 + (x - 360) * .25, 670),
+                         (360 + (x - 360) * .7, 580), (x, y)), color)
+        cv2.circle(img, (int(x), int(y)), 2, CREAM, -1, cv2.LINE_AA)
+    # الجزء السفلي تحت الربطة
+    for i in range(30):
+        x = 305 + 110 * i / 29
+        line(img, bezier(knot, (360, 770), (x, 800), (x, 850)), (70, 65, 130))
+    return img
+
+
+# ---------- الوردة ----------
+def draw_flower(img, cx, cy, r, color, grow, spin):
+    if grow <= 0:
+        return
+    r *= ease(grow)
+    layers = [(8, 1.0), (7, .76), (6, .54), (5, .34)]
+    for k, (petals, scale) in enumerate(layers):
+        rad = r * scale
+        for i in range(petals):
+            a = spin + k * .4 + i * 2 * math.pi / petals
+            half = math.pi / petals * 1.45
+
+            def pt(ang, d):
+                return (cx + d * math.cos(ang), cy + d * math.sin(ang) * .88)
+
+            tip = pt(a, rad)
+            left = bezier((cx, cy), pt(a - half, rad * .8),
+                          pt(a - half * .7, rad * 1.1), tip, 24)
+            right = bezier(tip, pt(a + half * .7, rad * 1.1),
+                           pt(a + half, rad * .8), (cx, cy), 24)
+            shape = np.vstack([left, right])
+            fill = tuple(int(c * (.10 + .07 * k)) for c in color)
+            cv2.fillPoly(img, [shape], fill, cv2.LINE_AA)
+            line(img, shape, color, 1, True)
+            line(img, bezier((cx, cy), pt(a, rad * .3), pt(a, rad * .5),
+                             pt(a, rad * .8), 16),
+                 tuple(int(c * .55) for c in color))
+    for _ in range(14):
+        x = int(cx + random.uniform(-.14, .14) * r)
+        y = int(cy + random.uniform(-.12, .12) * r)
+        cv2.circle(img, (x, y), 1, GOLD, -1, cv2.LINE_AA)
+
+
+# (x, y, نصف القطر, اللون, وقت الظهور)
+FLOWERS = [
+    (360, 335, 64, PINK, 1.6), (270, 370, 62, CREAM, 1.9),
+    (450, 372, 64, CREAM, 2.2), (215, 450, 58, PINK, 2.5),
+    (505, 455, 58, PINK, 2.8), (320, 435, 72, CREAM, 3.1),
+    (420, 455, 68, PINK, 3.4), (290, 515, 56, PINK, 3.7),
+    (390, 535, 64, CREAM, 4.0),
+]
+
+
+# ---------- الفيونكة ----------
+def make_bow():
+    img = blank()
+    for off in range(0, 22, 4):
+        color = CREAM if off in (0, 20) else (100, 150, 180)
+        for s in (-1, 1):
+            # الحلقة
+            line(img, bezier((360, 730 + off // 2), (360 + s * 80, 650 + off),
+                             (360 + s * 190 - s * off, 730),
+                             (360, 742 - off // 3)), color)
+            # الشريط المتدلي
+            line(img, bezier((360 + s * off // 2, 740), (360 + s * (90 - off), 770),
+                             (360 + s * (30 + off), 820),
+                             (360 + s * (110 - off), 885 - off)), color)
+    cv2.ellipse(img, (360, 737), (20, 15), 0, 0, 360, (90, 140, 170), -1, cv2.LINE_AA)
+    cv2.ellipse(img, (360, 737), (20, 15), 0, 0, 360, CREAM, 2, cv2.LINE_AA)
+    return img
+
+
+# ---------- النجوم والثلج ----------
+STARS = [(random.randint(20, W - 20), random.randint(20, H - 20),
+          random.random() * 6.28, random.uniform(1.5, 4)) for _ in range(170)]
+FLAKES = [(random.choice([random.randint(100, 210), random.randint(510, 620)]),
+           random.randint(360, 800), random.randint(7, 13)) for _ in range(12)]
+
+
+def draw_sparkles(img, t):
+    for x, y, phase, speed in STARS:
+        b = (math.sin(t * speed + phase) + 1) / 2
+        c = int(60 + 195 * b)
+        cv2.circle(img, (x, y), 1, (c, c, c), -1, cv2.LINE_AA)
+        if b > .96:
+            cv2.line(img, (x - 5, y), (x + 5, y), (c, c, c), 1, cv2.LINE_AA)
+            cv2.line(img, (x, y - 5), (x, y + 5), (c, c, c), 1, cv2.LINE_AA)
+
+
+def draw_orbits(img, t):
+    show = ease((t - 4.5) / 2)
+    if show <= 0:
+        return
+    for k, (cy, rx, ry, tilt) in enumerate(
+            [(340, 190, 55, -.25), (500, 230, 65, .2), (660, 170, 45, -.15)]):
+        for i in range(int(130 * show)):
+            a = i / 130 * 2 * math.pi + t * (.35 if k % 2 else -.35)
+            x, y = rx * math.cos(a), ry * math.sin(a)
+            px = int(360 + x * math.cos(tilt) - y * math.sin(tilt))
+            py = int(cy + x * math.sin(tilt) + y * math.cos(tilt))
+            big = i % 16 == 0
+            cv2.circle(img, (px, py), 3 if big else 1,
+                       WHITE if big else (170, 190, 200), -1, cv2.LINE_AA)
+    for x, y, s in FLAKES:
+        y = int(y + 6 * math.sin(t * 1.5 + x))
+        for i in range(6):
+            a = i * math.pi / 3 + t * .3
+            end = (int(x + s * show * math.cos(a)), int(y + s * show * math.sin(a)))
+            cv2.line(img, (x, y), end, (210, 200, 185), 1, cv2.LINE_AA)
+
+
+# ---------- الكتابة ----------
+def find_font(size):
+    for path in ["C:/Windows/Fonts/trado.ttf", "C:/Windows/Fonts/tahoma.ttf",
+                 "C:/Windows/Fonts/arial.ttf",
+                 "/System/Library/Fonts/Supplemental/Arial.ttf",
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]:
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size)
+    raise SystemExit("ما لقيت خط عربي، ضيف مسار الخط داخل find_font")
+
+
+def shape_arabic(text):
+    if features.check("raqm"):          # Pillow بيرتب العربي لحاله
+        return text
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+    return get_display(arabic_reshaper.reshape(text))
+
+
+def make_text(text, y, size, color):
+    img = Image.new("RGB", (W, H))
+    ImageDraw.Draw(img).text((W // 2, y), text, font=find_font(size),
+                             fill=color, anchor="mm")
+    return cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+
+
+def main():
+    wrap, bow = make_wrap(), make_bow()
+    name = make_text(shape_arabic(NAME), 120, 130, (255, 215, 225))
+    date = make_text(DATE, 220, 42, (240, 225, 190))
+
+    cv2.namedWindow("Bouquet", cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+    cv2.resizeWindow("Bouquet", 570, 760)
+    start = time.time()
+
+    while True:
+        t = time.time() - start
+        frame = cv2.convertScaleAbs(wrap, alpha=ease(t / 1.5))
+
+        state = random.getstate()
+        random.seed(3)                  # حتى ما ترجف نقاط قلب الوردة
+        for x, y, r, color, begin in FLOWERS:
+            draw_flower(frame, x, y, r, color, (t - begin) / 1.2,
+                        .06 * math.sin(t * .8 + x))
+        random.setstate(state)
+
+        frame = cv2.add(frame, cv2.convertScaleAbs(bow, alpha=ease(t - .8)))
+        draw_sparkles(frame, t)
+        draw_orbits(frame, t)
+        frame = cv2.add(frame, cv2.convertScaleAbs(name, alpha=ease((t - 5) / 1.5)))
+        frame = cv2.add(frame, cv2.convertScaleAbs(date, alpha=ease((t - 6) / 1.5)))
+
+        # التوهج
+        glow = cv2.GaussianBlur(frame, (0, 0), 7)
+        frame = cv2.addWeighted(frame, 1.0, glow, .9, 0)
+
+        cv2.imshow("Bouquet", frame)
+        key = cv2.waitKey(15) & 0xFF
+        if key == 27 or cv2.getWindowProperty("Bouquet", cv2.WND_PROP_VISIBLE) < 1:
+            break
+    cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    main()
